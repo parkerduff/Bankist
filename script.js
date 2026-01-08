@@ -2,24 +2,98 @@
 
 /////////////////////////////////////////////////
 /////////////////////////////////////////////////
-// OPENTELEMETRY SETUP
+// OPENTELEMETRY-STYLE TRACING SETUP
+// Lightweight implementation that logs spans to console in OpenTelemetry format
 
-const { trace, context, SpanStatusCode } = opentelemetry.api;
-const { WebTracerProvider, SimpleSpanProcessor, ConsoleSpanExporter } =
-  opentelemetry.sdk.trace.web;
-const { Resource } = opentelemetry.resources;
+const SpanStatusCode = { OK: 0, ERROR: 1, UNSET: 2 };
 
-const provider = new WebTracerProvider({
-  resource: new Resource({
-    'service.name': 'bankist-app',
-    'service.version': '1.0.0',
-  }),
-});
+class ConsoleSpanExporter {
+  constructor(serviceName = 'bankist-app', serviceVersion = '1.0.0') {
+    this.serviceName = serviceName;
+    this.serviceVersion = serviceVersion;
+  }
 
-provider.addSpanProcessor(new SimpleSpanProcessor(new ConsoleSpanExporter()));
-provider.register();
+  createSpan(name, options = {}) {
+    const span = {
+      name,
+      traceId: this.generateId(32),
+      spanId: this.generateId(16),
+      startTime: Date.now(),
+      attributes: { ...options.attributes },
+      status: { code: SpanStatusCode.UNSET },
+      events: [],
 
-const tracer = trace.getTracer('bankist-tracer', '1.0.0');
+      setAttribute: (key, value) => {
+        span.attributes[key] = value;
+      },
+
+      setStatus: (status) => {
+        span.status = status;
+      },
+
+      recordException: (error) => {
+        span.events.push({
+          name: 'exception',
+          time: Date.now(),
+          attributes: {
+            'exception.type': error.name || 'Error',
+            'exception.message': error.message,
+          },
+        });
+      },
+
+      end: () => {
+        span.endTime = Date.now();
+        span.duration = span.endTime - span.startTime;
+        this.exportSpan(span);
+      },
+    };
+
+    return span;
+  }
+
+  exportSpan(span) {
+    const logEntry = {
+      resource: {
+        'service.name': this.serviceName,
+        'service.version': this.serviceVersion,
+      },
+      traceId: span.traceId,
+      spanId: span.spanId,
+      name: span.name,
+      startTime: new Date(span.startTime).toISOString(),
+      endTime: new Date(span.endTime).toISOString(),
+      duration: `${span.duration}ms`,
+      status: span.status.code === SpanStatusCode.OK ? 'OK' : 
+              span.status.code === SpanStatusCode.ERROR ? 'ERROR' : 'UNSET',
+      statusMessage: span.status.message || '',
+      attributes: span.attributes,
+      events: span.events,
+    };
+
+    console.log(
+      `%c[OTEL SPAN] ${span.name}`,
+      'color: #4CAF50; font-weight: bold;',
+      logEntry
+    );
+  }
+
+  generateId(length) {
+    const chars = '0123456789abcdef';
+    let result = '';
+    for (let i = 0; i < length; i++) {
+      result += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return result;
+  }
+}
+
+const exporter = new ConsoleSpanExporter('bankist-app', '1.0.0');
+const tracer = {
+  startSpan: (name, options) => exporter.createSpan(name, options),
+};
+
+console.log('%c[OTEL] OpenTelemetry tracing initialized for Bankist App', 'color: #2196F3; font-weight: bold;');
 
 /////////////////////////////////////////////////
 /////////////////////////////////////////////////
