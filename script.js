@@ -2,6 +2,101 @@
 
 /////////////////////////////////////////////////
 /////////////////////////////////////////////////
+// OPENTELEMETRY-STYLE TRACING SETUP
+// Lightweight implementation that logs spans to console in OpenTelemetry format
+
+const SpanStatusCode = { OK: 0, ERROR: 1, UNSET: 2 };
+
+class ConsoleSpanExporter {
+  constructor(serviceName = 'bankist-app', serviceVersion = '1.0.0') {
+    this.serviceName = serviceName;
+    this.serviceVersion = serviceVersion;
+  }
+
+  createSpan(name, options = {}) {
+    const span = {
+      name,
+      traceId: this.generateId(32),
+      spanId: this.generateId(16),
+      startTime: Date.now(),
+      attributes: { ...options.attributes },
+      status: { code: SpanStatusCode.UNSET },
+      events: [],
+
+      setAttribute: (key, value) => {
+        span.attributes[key] = value;
+      },
+
+      setStatus: (status) => {
+        span.status = status;
+      },
+
+      recordException: (error) => {
+        span.events.push({
+          name: 'exception',
+          time: Date.now(),
+          attributes: {
+            'exception.type': error.name || 'Error',
+            'exception.message': error.message,
+          },
+        });
+      },
+
+      end: () => {
+        span.endTime = Date.now();
+        span.duration = span.endTime - span.startTime;
+        this.exportSpan(span);
+      },
+    };
+
+    return span;
+  }
+
+  exportSpan(span) {
+    const logEntry = {
+      resource: {
+        'service.name': this.serviceName,
+        'service.version': this.serviceVersion,
+      },
+      traceId: span.traceId,
+      spanId: span.spanId,
+      name: span.name,
+      startTime: new Date(span.startTime).toISOString(),
+      endTime: new Date(span.endTime).toISOString(),
+      duration: `${span.duration}ms`,
+      status: span.status.code === SpanStatusCode.OK ? 'OK' : 
+              span.status.code === SpanStatusCode.ERROR ? 'ERROR' : 'UNSET',
+      statusMessage: span.status.message || '',
+      attributes: span.attributes,
+      events: span.events,
+    };
+
+    console.log(
+      `%c[OTEL SPAN] ${span.name}`,
+      'color: #4CAF50; font-weight: bold;',
+      logEntry
+    );
+  }
+
+  generateId(length) {
+    const chars = '0123456789abcdef';
+    let result = '';
+    for (let i = 0; i < length; i++) {
+      result += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return result;
+  }
+}
+
+const exporter = new ConsoleSpanExporter('bankist-app', '1.0.0');
+const tracer = {
+  startSpan: (name, options) => exporter.createSpan(name, options),
+};
+
+console.log('%c[OTEL] OpenTelemetry tracing initialized for Bankist App', 'color: #2196F3; font-weight: bold;');
+
+/////////////////////////////////////////////////
+/////////////////////////////////////////////////
 // BANKIST APP
 
 /////////////////////////////////////////////////
@@ -130,14 +225,33 @@ const createUsernames = function (accs) {
 createUsernames(accounts);
 
 const updateUI = function (acc) {
-  // Display movements
-  displayMovements(acc.movements);
+  const span = tracer.startSpan('updateUI', {
+    attributes: {
+      'user.username': acc.username,
+      'user.owner': acc.owner,
+      'account.type': acc.type,
+      'account.movements_count': acc.movements.length,
+    },
+  });
 
-  // Display balance
-  calcDisplayBalance(acc);
+  try {
+    // Display movements
+    displayMovements(acc.movements);
 
-  // Display summary
-  calcDisplaySummary(acc);
+    // Display balance
+    calcDisplayBalance(acc);
+
+    // Display summary
+    calcDisplaySummary(acc);
+
+    span.setStatus({ code: SpanStatusCode.OK });
+  } catch (error) {
+    span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+    span.recordException(error);
+    throw error;
+  } finally {
+    span.end();
+  }
 };
 
 ///////////////////////////////////////
@@ -148,47 +262,107 @@ btnLogin.addEventListener('click', function (e) {
   // Prevent form from submitting
   e.preventDefault();
 
-  currentAccount = accounts.find(
-    acc => acc.username === inputLoginUsername.value
-  );
-  console.log(currentAccount);
+  const attemptedUsername = inputLoginUsername.value;
+  const span = tracer.startSpan('user.login', {
+    attributes: {
+      'login.username_attempted': attemptedUsername,
+    },
+  });
 
-  if (currentAccount?.pin === Number(inputLoginPin.value)) {
-    // Display UI and message
-    labelWelcome.textContent = `Welcome back, ${
-      currentAccount.owner.split(' ')[0]
-    }`;
-    containerApp.style.opacity = 1;
+  try {
+    currentAccount = accounts.find(
+      acc => acc.username === attemptedUsername
+    );
 
-    // Clear input fields
-    inputLoginUsername.value = inputLoginPin.value = '';
-    inputLoginPin.blur();
+    if (currentAccount?.pin === Number(inputLoginPin.value)) {
+      span.setAttribute('login.success', true);
+      span.setAttribute('login.user_owner', currentAccount.owner);
+      span.setAttribute('login.account_type', currentAccount.type);
 
-    // Update UI
-    updateUI(currentAccount);
+      // Display UI and message
+      labelWelcome.textContent = `Welcome back, ${
+        currentAccount.owner.split(' ')[0]
+      }`;
+      containerApp.style.opacity = 1;
+
+      // Clear input fields
+      inputLoginUsername.value = inputLoginPin.value = '';
+      inputLoginPin.blur();
+
+      // Update UI
+      updateUI(currentAccount);
+
+      span.setStatus({ code: SpanStatusCode.OK });
+    } else {
+      span.setAttribute('login.success', false);
+      span.setAttribute('login.failure_reason', currentAccount ? 'invalid_pin' : 'user_not_found');
+      span.setStatus({ code: SpanStatusCode.ERROR, message: 'Login failed' });
+    }
+  } catch (error) {
+    span.setAttribute('login.success', false);
+    span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+    span.recordException(error);
+    throw error;
+  } finally {
+    span.end();
   }
 });
 
 btnTransfer.addEventListener('click', function (e) {
   e.preventDefault();
+
   const amount = Number(inputTransferAmount.value);
-  const receiverAcc = accounts.find(
-    acc => acc.username === inputTransferTo.value
-  );
-  inputTransferAmount.value = inputTransferTo.value = '';
+  const receiverUsername = inputTransferTo.value;
+  const span = tracer.startSpan('transaction.transfer', {
+    attributes: {
+      'transfer.sender_username': currentAccount?.username,
+      'transfer.receiver_username': receiverUsername,
+      'transfer.amount': amount,
+    },
+  });
 
-  if (
-    amount > 0 &&
-    receiverAcc &&
-    currentAccount.balance >= amount &&
-    receiverAcc?.username !== currentAccount.username
-  ) {
-    // Doing the transfer
-    currentAccount.movements.push(-amount);
-    receiverAcc.movements.push(amount);
+  try {
+    const receiverAcc = accounts.find(
+      acc => acc.username === receiverUsername
+    );
+    inputTransferAmount.value = inputTransferTo.value = '';
 
-    // Update UI
-    updateUI(currentAccount);
+    if (
+      amount > 0 &&
+      receiverAcc &&
+      currentAccount.balance >= amount &&
+      receiverAcc?.username !== currentAccount.username
+    ) {
+      span.setAttribute('transfer.success', true);
+      span.setAttribute('transfer.sender_balance_before', currentAccount.balance);
+      span.setAttribute('transfer.receiver_owner', receiverAcc.owner);
+
+      // Doing the transfer
+      currentAccount.movements.push(-amount);
+      receiverAcc.movements.push(amount);
+
+      // Update UI
+      updateUI(currentAccount);
+
+      span.setAttribute('transfer.sender_balance_after', currentAccount.balance);
+      span.setStatus({ code: SpanStatusCode.OK });
+    } else {
+      span.setAttribute('transfer.success', false);
+      let failureReason = 'unknown';
+      if (amount <= 0) failureReason = 'invalid_amount';
+      else if (!receiverAcc) failureReason = 'receiver_not_found';
+      else if (currentAccount.balance < amount) failureReason = 'insufficient_funds';
+      else if (receiverAcc?.username === currentAccount.username) failureReason = 'self_transfer';
+      span.setAttribute('transfer.failure_reason', failureReason);
+      span.setStatus({ code: SpanStatusCode.ERROR, message: 'Transfer failed: ' + failureReason });
+    }
+  } catch (error) {
+    span.setAttribute('transfer.success', false);
+    span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+    span.recordException(error);
+    throw error;
+  } finally {
+    span.end();
   }
 });
 
@@ -196,35 +370,91 @@ btnLoan.addEventListener('click', function (e) {
   e.preventDefault();
 
   const amount = Number(inputLoanAmount.value);
+  const span = tracer.startSpan('transaction.loan_request', {
+    attributes: {
+      'loan.username': currentAccount?.username,
+      'loan.amount_requested': amount,
+    },
+  });
 
-  if (amount > 0 && currentAccount.movements.some(mov => mov >= amount * 0.1)) {
-    // Add movement
-    currentAccount.movements.push(amount);
+  try {
+    const meetsRequirement = currentAccount.movements.some(mov => mov >= amount * 0.1);
+    span.setAttribute('loan.meets_10_percent_rule', meetsRequirement);
 
-    // Update UI
-    updateUI(currentAccount);
+    if (amount > 0 && meetsRequirement) {
+      span.setAttribute('loan.approved', true);
+      span.setAttribute('loan.balance_before', currentAccount.balance);
+
+      // Add movement
+      currentAccount.movements.push(amount);
+
+      // Update UI
+      updateUI(currentAccount);
+
+      span.setAttribute('loan.balance_after', currentAccount.balance);
+      span.setStatus({ code: SpanStatusCode.OK });
+    } else {
+      span.setAttribute('loan.approved', false);
+      const failureReason = amount <= 0 ? 'invalid_amount' : 'does_not_meet_10_percent_rule';
+      span.setAttribute('loan.failure_reason', failureReason);
+      span.setStatus({ code: SpanStatusCode.ERROR, message: 'Loan denied: ' + failureReason });
+    }
+  } catch (error) {
+    span.setAttribute('loan.approved', false);
+    span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+    span.recordException(error);
+    throw error;
+  } finally {
+    span.end();
   }
+
   inputLoanAmount.value = '';
 });
 
 btnClose.addEventListener('click', function (e) {
   e.preventDefault();
 
-  if (
-    inputCloseUsername.value === currentAccount.username &&
-    Number(inputClosePin.value) === currentAccount.pin
-  ) {
-    const index = accounts.findIndex(
-      acc => acc.username === currentAccount.username
-    );
-    console.log(index);
-    // .indexOf(23)
+  const attemptedUsername = inputCloseUsername.value;
+  const span = tracer.startSpan('account.close', {
+    attributes: {
+      'close.current_username': currentAccount?.username,
+      'close.attempted_username': attemptedUsername,
+    },
+  });
 
-    // Delete account
-    accounts.splice(index, 1);
+  try {
+    if (
+      attemptedUsername === currentAccount.username &&
+      Number(inputClosePin.value) === currentAccount.pin
+    ) {
+      span.setAttribute('close.success', true);
+      span.setAttribute('close.account_owner', currentAccount.owner);
+      span.setAttribute('close.account_type', currentAccount.type);
 
-    // Hide UI
-    containerApp.style.opacity = 0;
+      const index = accounts.findIndex(
+        acc => acc.username === currentAccount.username
+      );
+
+      // Delete account
+      accounts.splice(index, 1);
+
+      // Hide UI
+      containerApp.style.opacity = 0;
+
+      span.setStatus({ code: SpanStatusCode.OK });
+    } else {
+      span.setAttribute('close.success', false);
+      const failureReason = attemptedUsername !== currentAccount.username ? 'username_mismatch' : 'invalid_pin';
+      span.setAttribute('close.failure_reason', failureReason);
+      span.setStatus({ code: SpanStatusCode.ERROR, message: 'Account closure failed: ' + failureReason });
+    }
+  } catch (error) {
+    span.setAttribute('close.success', false);
+    span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+    span.recordException(error);
+    throw error;
+  } finally {
+    span.end();
   }
 
   inputCloseUsername.value = inputClosePin.value = '';
